@@ -34,6 +34,21 @@ class CloudTests(unittest.TestCase):
         self.assertEqual(response.json()['state'],'not_configured')
         (self.path.parent/'service-status.json').write_text('{"status":"running","updated_at":"2026-10-13T14:00:00+00:00","environment":"paper","orders_by_status":{"filled":2}}')
         self.assertEqual(self.client.get('/api/v1/execution',headers=self.auth).json()['environment'],'paper')
+    def test_strategy_identity_and_weekly_risk_are_exposed_without_secrets(self):
+        import hashlib
+        profile_raw=(Path(__file__).parent/'worker/matrix-profile.json').read_bytes()
+        profile=json.loads(profile_raw)
+        page=self.client.get('/api/v1/signals',headers=self.auth).json()
+        self.assertEqual(page['strategyProfile'],profile['candidate'])
+        self.assertEqual(page['strategyProfileSha256'],hashlib.sha256(profile_raw).hexdigest())
+        state=dict(status='running',environment='paper',strategy_rules=profile['rules'],
+                   strategy_profile_sha256=page['strategyProfileSha256'],weekly_risk={'halted':True,'realized_pnl':'-500.00'},secret_key='never expose')
+        (self.path.parent/'service-status.json').write_text(json.dumps(state))
+        actual=self.client.get('/api/v1/execution',headers=self.auth).json()
+        self.assertTrue(actual['weekly_risk']['halted'])
+        self.assertEqual(actual['strategy_rules'],profile['rules'])
+        self.assertNotIn('secret_key',actual)
+
     def test_worker_health_is_the_status_source_in_paper_mode(self):
         import os
         from unittest.mock import patch

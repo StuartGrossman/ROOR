@@ -15,18 +15,20 @@ import sqlite3
 import tempfile
 import time
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, WebSocketException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import HTTPConnection
 from interpretation import interpret_signal as parse_signal, PARSER_VERSION
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PRIVATE = ROOT/'work/private'
 CHAT_ID = -1004384036660
 MAX_CURSOR = 2**63 - 1
+STREAM_HEARTBEAT_SECONDS = 20
 
 
 def utcnow():
@@ -186,19 +188,33 @@ def reader_status(path):
         if stamp.tzinfo is None:
             return unavailable
         age = (datetime.now(timezone.utc)-stamp).total_seconds()
+        connected=value['status']=='running'
+        if value.get('source')=='independent_spy_market_signals':
+            connected=value['status'] in ('running','market_closed')
+        health=value.get('telegram')
+        if value['status'].startswith('weekly stop:') and health and health.get('connected') is True:
+            read_at=datetime.fromisoformat(health['last_successful_read_at'])
+            read_age=(datetime.now(timezone.utc)-read_at).total_seconds()
+            connected=0<=read_age<=45
         return dict(state=value['status'], updatedAt=utc(value['updated_at']),
-                    isConnected=value['status'] == 'running' and 0 <= age <= 45
-                    and (value.get('telegram') is None or value['telegram'].get('connected') is True))
+                    isConnected=connected and 0<=age<=45
+                    and (health is None or health.get('connected') is True))
     except (OSError, ValueError, KeyError, TypeError):
         return unavailable
+
+
+class ConnectionBearer(HTTPBearer):
+    async def __call__(self, request: HTTPConnection):
+        return await super().__call__(request)
 
 
 def create_app(db_path, password_record, chat_id=CHAT_ID, status_path=None, trust_cloudflare=False):
     limiter = RateLimiter()
     source = ReadArchive(db_path, chat_id)
-    scheme = HTTPBearer(auto_error=False)
+    scheme = ConnectionBearer(auto_error=False)
 
-    async def authenticate(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(scheme)):
+    async def authenticate(request: HTTPConnection,
+                           credentials: HTTPAuthorizationCredentials | None = Depends(scheme)):
         address = request.client.host if request.client else 'unknown'
         # This setting is used only for a Cloudflare tunnel into loopback.
         # External peers can never supply their own rate-limit identity.
@@ -207,18 +223,26 @@ def create_app(db_path, password_record, chat_id=CHAT_ID, status_path=None, trus
                 address = str(ipaddress.ip_address(request.headers.get('cf-connecting-ip','')))
             except ValueError:
                 pass
-        record = limiter.check(address)
+        try:
+            record = limiter.check(address)
+        except HTTPException:
+            if request.scope['type'] == 'websocket':
+                raise WebSocketException(code=1013, reason='Retry later') from None
+            raise
         password = credentials.credentials if credentials else ''
         valid = (bool(password) and len(password.encode('utf-8')) <= 128
                  and hmac.compare_digest(password_digest(password, password_record['salt']), password_record['digest']))
         if not valid:
             record['failures'].append(time.monotonic())
+            if request.scope['type'] == 'websocket':
+                raise WebSocketException(code=1008, reason='A valid bearer password is required')
             raise HTTPException(401, 'UNAUTHORIZED', headers={'WWW-Authenticate': 'Bearer'})
 
-    app = FastAPI(title='Telegram callout feed', version='1.0.0', docs_url=None,
+    app = FastAPI(title='Telegram callout feed', version='1.1.0', docs_url=None,
                   redoc_url=None, openapi_url=None, dependencies=[Depends(authenticate)],
                   responses={s:{'model':APIError} for s in (401,422,429,503)})
     app.state.limiter = limiter
+    app.state.active_streams = 0
 
     @app.middleware('http')
     async def headers(request, call_next):
@@ -275,6 +299,61 @@ def create_app(db_path, password_record, chat_id=CHAT_ID, status_path=None, trus
         return app.openapi()
 
     return app
+
+
+async def stream_pages(websocket, read, after, status_path):
+    """Replay durable revisions, then tail them with bounded backpressure.
+
+    The producer is a separate process, so read its committed SQLite archive
+    rather than relying on process-local broadcasts that can miss events.
+    """
+    app = websocket.app
+    if app.state.active_streams >= 32:
+        await websocket.close(code=1013, reason='Retry later')
+        return
+    app.state.active_streams += 1
+    incoming = None
+    try:
+        await websocket.accept()
+        incoming = asyncio.create_task(websocket.receive())
+        first = True
+        last_sent = time.monotonic()
+        while True:
+            if incoming.done():
+                # This is a read-only stream. No client messages are required.
+                event = await incoming
+                if event['type'] != 'websocket.disconnect':
+                    await websocket.close(code=1008, reason='Read-only stream')
+                return
+            try:
+                page = await asyncio.to_thread(read, after)
+            except (sqlite3.Error, OSError, ValueError):
+                await websocket.send_json({'type':'error', 'error':{
+                    'code':'SOURCE_UNAVAILABLE', 'message':'Reconnect using your saved cursor.'}})
+                await websocket.close(code=1013)
+                return
+            if first or page['items']:
+                page.setdefault('parserVersion', PARSER_VERSION)
+                await asyncio.wait_for(websocket.send_json({'type':'page', **page}), timeout=10)
+                after = page['nextCursor']
+                first = False
+                last_sent = time.monotonic()
+            elif time.monotonic() - last_sent >= STREAM_HEARTBEAT_SECONDS:
+                await asyncio.wait_for(websocket.send_json({
+                    'type':'heartbeat', 'nextCursor':after, 'generatedAt':utcnow(),
+                    'reader':reader_status(status_path)}), timeout=10)
+                last_sent = time.monotonic()
+            if not page['hasMore']:
+                await asyncio.wait([incoming], timeout=.25)
+    except (WebSocketDisconnect, OSError):
+        pass
+    except TimeoutError:
+        await websocket.close(code=1013, reason='Slow consumer; reconnect using saved cursor')
+    finally:
+        if incoming is not None:
+            incoming.cancel()
+            await asyncio.gather(incoming, return_exceptions=True)
+        app.state.active_streams -= 1
 
 
 def main():

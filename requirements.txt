@@ -5,7 +5,7 @@ click==8.5.0
 fastapi==0.143.0
 h11==0.16.0
 idna==3.20
-opentelemetry-api==1.45.1
+opentelemetry-api==1.45.2
 pydantic==2.14.1
 pydantic_core==2.50.1
 starlette==1.8.0
@@ -14,3 +14,5 @@ typing_extensions==4.16.0
 uvicorn==0.54.0
 Telethon==1.45.0
 requests==2.34.2
+websockets==16.0
+msgpack==1.2.4
