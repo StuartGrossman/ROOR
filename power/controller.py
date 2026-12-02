@@ -66,13 +66,19 @@ def remote_command(profile):
     return shlex.join(['python', '-B', '-c', code])
 
 
+class CredentialMissing(RuntimeError):
+    pass
+
+
 class Fly:
     def __init__(self, target):
         self.base = 'https://api.machines.dev/v1/apps/'+target['app']+'/machines/'+target['machine']
-        self.token = os.environ[target['token_env']]
+        self.token = os.environ.get(target['token_env'], '')
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
     def call(self, method='GET', path='', payload=None):
+        if not self.token:
+            raise CredentialMissing()
         body = json.dumps(payload).encode() if payload is not None else None
         request = urllib.request.Request(self.base+path, data=body, method=method,
             headers={'Authorization': 'Bearer '+self.token, 'Content-Type': 'application/json'})
@@ -159,7 +165,8 @@ class TargetController:
                 blockers=evidence.get('blockers') if evidence else None)
         except Exception as exc:
             # Exception strings and HTTP response bodies may contain secrets.
-            log(target, event='controller_error', error_type=type(exc).__name__)
+            log(target, event='controller_error', error_type=type(exc).__name__,
+                http_status=exc.code if isinstance(exc, urllib.error.HTTPError) else None)
 
 
 class Health(BaseHTTPRequestHandler):
