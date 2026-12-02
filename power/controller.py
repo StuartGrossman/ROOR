@@ -162,7 +162,8 @@ class TargetController:
             log(target, state=state, action=action, mode=self.mode,
                 wake_verified=self.wake_verified,
                 next_wake_at=self.next_wake.isoformat() if self.next_wake else None,
-                blockers=evidence.get('blockers') if evidence else None)
+                blockers=evidence.get('blockers') if evidence else None,
+                diagnostics=evidence.get('diagnostics') if evidence else None)
         except Exception as exc:
             # Exception strings and HTTP response bodies may contain secrets.
             log(target, event='controller_error', error_type=type(exc).__name__,

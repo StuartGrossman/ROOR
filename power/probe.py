@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import re
 import sqlite3
 import sys
 import urllib.parse
@@ -160,6 +161,7 @@ def probe(profile, core_assess=None):
         reasons.append('broker_orders_not_empty')
     if account.get('status') != 'ACTIVE':
         reasons.append('account_not_active')
+    diagnostics = None
     if profile == 'core':
         missing = [name for name, raw in before.items() if raw is None]
         reasons.extend('missing_core_journal:' + name for name in missing)
@@ -170,6 +172,27 @@ def probe(profile, core_assess=None):
             broker=dict(account_fingerprint=hashlib.sha256(account['id'].encode()).hexdigest()[:16],
                         clock=clock, calendar=calendar, positions=positions, orders=orders))
         reasons.extend(core_assess(audit, now)['blockers'])
+        files = {name: item['value'] for name, item in audit['files'].items()}
+        status = files.get('core-status.json', {})
+        reference = files.get('core-reference-state.json', {})
+        actual = files.get('core-state.json', {})
+        error = status.get('error')
+        safe_error = error if isinstance(error, str) and re.fullmatch(
+            r'(RuntimeError: )?(Reference (missing a completed session|needs recovery before new entries)|Historical stock bars incomplete: [0-9-]+|Current stock bar sequence incomplete|No same-day SPY calls available|Twenty prior stock sessions required|Broker HTTP [0-9]+|Broker connection unavailable|Broker rate-limit backoff|Protective reconciliation retry: [A-Za-z,]+)', error) else ('unrecognized_worker_error' if error else None)
+        past_orders = get('/v2/orders', status='all', after='2026-11-14T00:00:00Z', limit=500)
+        diagnostics = dict(worker_status=status.get('status'), worker_error=safe_error,
+            updated_at=status.get('updated_at'), orders_enabled=files.get('core-config.json', {}).get('enabled'),
+            reference_incomplete_day=reference.get('incomplete_day'),
+            reference_current_day=reference.get('current_day'),
+            reference_history_days=[row['day'] for row in reference.get('history', [])][-25:],
+            last_signal=actual.get('last_signal'), actual_order_count=len(actual.get('orders', {})),
+            reference_order_count=len(reference.get('orders', {})),
+            actual_plan_count=len(actual.get('plans', {})), reference_plan_count=len(reference.get('plans', {})),
+            broker_positions=len(positions), broker_open_orders=len(orders),
+            broker_orders_since_deploy=len(past_orders), orders_result_truncated=len(past_orders)>=500,
+            account_trading_blocked=account.get('trading_blocked'), account_blocked=account.get('account_blocked'),
+            options_trading_level=account.get('options_trading_level'),
+            opra_connected=status.get('opra_connected'), opra_error=status.get('opra_error'))
     else:
         if not os.environ.get('ALPACA_ACCOUNT_ID') or account['id'] != os.environ['ALPACA_ACCOUNT_ID']:
             reasons.append('account_identity_mismatch')
@@ -177,7 +200,7 @@ def probe(profile, core_assess=None):
                                         Path('/data/supervisor-heartbeat').stat().st_mtime))
     return dict(profile=profile, observed_at=now.isoformat(),
                 next_wake_at=wake.isoformat(), eligible_to_stop=not reasons,
-                blockers=sorted(set(reasons)))
+                blockers=sorted(set(reasons)), diagnostics=diagnostics)
 
 
 def run(profile, core_assess=None):
