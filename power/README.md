@@ -1,9 +1,22 @@
-# Fly overnight shutdown — prepared, not activated
+# Fly overnight shutdown — active guarded controller
 
-Deployment is being prepared through Fly's GitHub integration on December 2,
-2026. The CLI connection is unavailable; the user connected Fly to GitHub so
-the separate controller can be built through the dashboard. Confirm the actual
-release, mode, and probe logs before describing the schedules as active.
+Verified December 2, 2026 at 18:46 UTC: release **v4** of
+`stu-ror-power-controller` reports `mode=active` for both existing traders.
+The controller runs on one shared CPU / 256 MB machine `86d2e2fe624338` in ORD,
+with restart policy `always`, HTTP autostop disabled, and a passing `/health`
+check. Source revision: `165099827ec9ea6181a4d44a9cc2ec0556d51dda` on
+`codex/fly-power-controller`. Activation deployment: **2427378**.
+
+This verifies activation, not a completed overnight cycle. Both traders are
+currently running during market hours. The first safe after-close commissioning
+stop/start and the first morning wake have **not yet occurred**.
+
+TeamROR currently remains blocked by an existing worker error, incomplete or
+missing reference sessions, and absent `core-reference-orders.json`. The probe
+now reports the missing filename and still retrieves fresh broker/calendar
+checks. It does not fabricate the missing journal or bypass recovery checks.
+Enceladus currently reports the expected active-session/journal-change blocks.
+No claim of a guaranteed sub-$20 invoice or completed trader recovery is made.
 
 | Bot | Existing machine | Verified running size | Resource decision |
 | --- | --- | --- | --- |
@@ -21,8 +34,11 @@ The controller runs separately from the two traders on one shared CPU / 256 MB.
 It reads broker evidence inside each trader via Fly exec; Alpaca credentials
 stay in their existing machines. It requires separate app-scoped Fly deploy
 tokens, stored as Fly secrets `ENCELADUS_FLY_TOKEN` and `CORE_FLY_TOKEN`.
-Those tokens authorize management of their respective apps; no new tokens have
-been generated or installed by this work.
+Both tokens were created with the user's explicit approval and installed as
+Fly secrets. Enceladus expires December 2, 2027 around 18:39 UTC; TeamROR expires
+around 18:40 UTC. The unused initial Enceladus token was revoked after the browser
+session reset before it could be saved. Neither token is stored in this repo.
+The Fly secret `POWER_MODE=active` overrides the source's observe-mode default.
 
 A bot stays on when the broker has a position or open order, the journal changes
 during capture, reads fail, or the exchange is in its preparation/trading/closeout
@@ -53,9 +69,9 @@ Do not merely stop a trader and assume a future ChatGPT task will wake it.
    2 CPUs / 4 GB and could undo the dashboard resize on a later deployment.
    Complete its required strategy-audit entry and verification before deployment.
 2. Check fresh machine IDs, deployed images, journals, and the read-only probes
-   against both actual machines. The probes' remote exec API response and SQLite
-   schema have **not** yet been verified against the deployment. Resolve any
-   response/schema mismatch before proceeding; errors deliberately keep power on.
+   against both actual machines. The remote exec API response and Enceladus SQLite schema were verified through
+   successful live probes. Core's missing virtual-order journal remains an
+   explicit stop blocker; errors deliberately keep power on.
 3. Create the separate `stu-ror-power-controller` app in the existing personal
    organization, provision one short-lived app-scoped deploy token for each bot,
    and import those two tokens as secrets without printing or saving them in git.
@@ -93,8 +109,9 @@ requirement to verify an external wake before stopping. The generated read-only
 probe command is compressed and below 16 KiB. No API secrets appear in logs.
 
 The broader unchanged Core test suite could not run in the currently available
-Python environments because `requests` and `msgpack` were missing. No deployment,
-remote probe, real stop/start, or next-day wake validation was performed here.
+Python environments because `requests` and `msgpack` were missing. The controller deployment, scoped-token access, live read-only probes, and
+active-mode logs were verified. Real stop/start and next-day wake validation
+remain pending until an eligible close and the following trading session.
 The controller is a single always-running service, not an availability guarantee;
 Fly API outages or expired credentials can delay wake-up. Errors are logged and
 retried. No billing cap or guarantee of a sub-$20 invoice has been installed.
