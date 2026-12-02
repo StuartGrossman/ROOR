@@ -83,7 +83,13 @@ def paper_reader(profile):
 def core_snapshot():
     names = ('core-config.json', 'core-state.json', 'core-reference-state.json',
              'core-reference-orders.json', 'core-status.json')
-    return {name: (Path('/data') / name).read_bytes() for name in names}
+    snapshot = {}
+    for name in names:
+        try:
+            snapshot[name] = (Path('/data') / name).read_bytes()
+        except FileNotFoundError:
+            snapshot[name] = None
+    return snapshot
 
 
 def snapshot_stable(profile, before, after):
@@ -155,9 +161,12 @@ def probe(profile, core_assess=None):
     if account.get('status') != 'ACTIVE':
         reasons.append('account_not_active')
     if profile == 'core':
-        audit = dict(environment='paper', captured_at=started.isoformat(), read_errors={},
+        missing = [name for name, raw in before.items() if raw is None]
+        reasons.extend('missing_core_journal:' + name for name in missing)
+        audit = dict(environment='paper', captured_at=started.isoformat(),
+            read_errors={name: 'FileNotFoundError' for name in missing},
             journal_snapshot_stable=stable,
-            files={name: {'value': json.loads(raw)} for name, raw in before.items()},
+            files={name: {'value': json.loads(raw)} for name, raw in before.items() if raw is not None},
             broker=dict(account_fingerprint=hashlib.sha256(account['id'].encode()).hexdigest()[:16],
                         clock=clock, calendar=calendar, positions=positions, orders=orders))
         reasons.extend(core_assess(audit, now)['blockers'])
