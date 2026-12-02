@@ -62,7 +62,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError('Redirect refused')
 
 
-def paper_reader(profile):
+def paper_reader(profile, market=False):
     if profile == 'core':
         keys = json.loads(os.environ['ALPACA_PAPER_CONFIG'])
         key, secret = keys['key_id'], keys['secret_key']
@@ -73,7 +73,7 @@ def paper_reader(profile):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
     def get(path, **params):
-        url = PAPER + path + ('?' + urllib.parse.urlencode(params) if params else '')
+        url = ('https://data.alpaca.markets' if market else PAPER) + path + ('?' + urllib.parse.urlencode(params) if params else '')
         request = urllib.request.Request(url, headers={
             'APCA-API-KEY-ID': key.strip(), 'APCA-API-SECRET-KEY': secret.strip()})
         with opener.open(request, timeout=5) as response:
@@ -180,6 +180,16 @@ def probe(profile, core_assess=None):
         safe_error = error if isinstance(error, str) and re.fullmatch(
             r'(RuntimeError: )?(Reference (missing a completed session|needs recovery before new entries)|Historical stock bars incomplete: [0-9-]+|Current stock bar sequence incomplete|No same-day SPY calls available|Twenty prior stock sessions required|Broker HTTP [0-9]+|Broker connection unavailable|Broker rate-limit backoff|Protective reconciliation retry: [A-Za-z,]+)', error) else ('unrecognized_worker_error' if error else None)
         past_orders = get('/v2/orders', status='all', after='2026-11-14T00:00:00Z', limit=500)
+        # Explicitly test historical OPRA availability with existing Alpaca
+        # credentials on this same machine. Never print response/error bodies.
+        try:
+            quote_response=paper_reader('core',market=True)('/v1beta1/options/quotes',
+                symbols='SPY261119C00738000',start='2026-11-19T14:43:56Z',
+                end='2026-11-19T14:44:00Z',feed='opra',limit=10,sort='asc')
+            quote_probe=dict(http_status=200,quotes=len((quote_response.get('quotes') or {}).get('SPY261119C00738000',[])),
+                             next_page=bool(quote_response.get('next_page_token')))
+        except urllib.error.HTTPError as exc:quote_probe=dict(http_status=exc.code)
+        except Exception as exc:quote_probe=dict(error_type=type(exc).__name__)
         diagnostics = dict(worker_status=status.get('status'), worker_error=safe_error,
             updated_at=status.get('updated_at'), orders_enabled=files.get('core-config.json', {}).get('enabled'),
             reference_incomplete_day=reference.get('incomplete_day'),
@@ -192,7 +202,8 @@ def probe(profile, core_assess=None):
             broker_orders_since_deploy=len(past_orders), orders_result_truncated=len(past_orders)>=500,
             account_trading_blocked=account.get('trading_blocked'), account_blocked=account.get('account_blocked'),
             options_trading_level=account.get('options_trading_level'),
-            opra_connected=status.get('opra_connected'), opra_error=status.get('opra_error'))
+            opra_connected=status.get('opra_connected'), opra_error=status.get('opra_error'),
+            historical_opra_probe=quote_probe)
     else:
         if not os.environ.get('ALPACA_ACCOUNT_ID') or account['id'] != os.environ['ALPACA_ACCOUNT_ID']:
             reasons.append('account_identity_mismatch')
