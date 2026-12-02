@@ -1,11 +1,6 @@
-FROM python:3.12-slim
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+# Preserve the verified v27 runtime and bundled reproduction archives.
+FROM registry.fly.io/wispy-song-231:deployment-01M7BQPBFDR61P3Q201H46WH9D
 WORKDIR /app/service/bridge
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-COPY interpretation.py archive.py signals.py live_api.py cloud_api.py live_reader.py supervisor.py execution.py exit_guidance.py ./
-COPY reproduction_api.py ./
-COPY reproductions/ ./reproductions/
-COPY worker/ ./worker/
 COPY core/ ./core/
+COPY cloud_api.py ./cloud_api.py
 CMD ["python", "supervisor.py"]
